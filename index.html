@@ -17,7 +17,7 @@
 <body>
 <div id="help">
   <h1>Banana tag</h1>
-  Push off the ground and walls with your hands to move. Touch the white gorilla to tag it. Right stick turns, A restarts. 
+  Push off the ground and walls with your hands to move. Touch the white gorilla to tag it. Right stick turns, A opens the admin menu, B restarts. 
   <p><button id="vr" style="font-size:22px;padding:12px 24px">Enter VR</button></p>
   <p id="msg">Loading. If this stays, the game code did not load.</p>
 </div>
@@ -227,11 +227,16 @@ function locomotion(dt){
   } else {
     if (wasTouching && history.length) {                 // launch off your last swing
       for (const v of history) velocity.add(v);
-      velocity.divideScalar(history.length).multiplyScalar(1.1).clampLength(0,6);
+      velocity.divideScalar(history.length).multiplyScalar(admin.speed ? 2.2 : 1.1).clampLength(0, admin.speed ? 14 : 6);
       if (velocity.length() < 0.6) velocity.set(0,0,0);   // no drifting from tiny taps
       history = [];
     }
-    velocity.y -= 9.8*dt;
+    if (admin.fly) {                              // hover, hold right trigger to fly where you point
+      const r = arms.find(a => a.source?.handedness === 'right');
+      const power = r?.source.gamepad?.buttons[0]?.value || 0;
+      velocity.set(0,0,0);
+      if (power > 0.1) velocity.set(0,0,-1).applyQuaternion(r.aim.getWorldQuaternion(new THREE.Quaternion())).multiplyScalar(power*(admin.speed ? 14 : 7));
+    } else velocity.y -= (admin.moon ? 2.5 : 9.8)*dt;
     moveBody(velocity.clone().multiplyScalar(dt));
   }
   wasTouching = touching > 0;
@@ -352,7 +357,7 @@ function animateBot(dt){
   run += ((dist > 0.001 ? 1 : 0) - run) * Math.min(dt*8, 1);   // blend idle and run
 
   bot.updateMatrixWorld(true);
-  const me = headPos(), near = me.distanceTo(bot.position) < 6;
+  const me = headPos(), near = me.distanceTo(bot.position) < 6 && !admin.invisible;
   const panic = near && run > 0.5 ? 1.4 : 1;
   const breathe = Math.sin(clock*2.5) * 0.015 * (1-run);
   const bob = Math.abs(Math.sin(phase)) * 0.09 * run * panic + breathe;
@@ -390,7 +395,7 @@ const board = new THREE.Sprite(new THREE.SpriteMaterial({map:tex, depthTest:fals
 board.scale.set(0.6,0.15,1); board.position.set(0,0.3,-1.2); camera.add(board);
 let score = 0, best = 0, time = 60, shown = '';
 function drawBoard(){
-  const text = time>0 ? `Tags ${score}   Time ${Math.ceil(time)}` : `Done! ${score} tags. Press A`;
+  const text = time>0 ? `Tags ${score}   Time ${Math.ceil(time)}` : `Done! ${score} tags. Press B`;
   if (text === shown) return; shown = text;
   const c = canvas.getContext('2d');
   c.fillStyle = '#12351f'; c.fillRect(0,0,512,128);
@@ -405,9 +410,17 @@ function placeBot(){
   do { bot.position.set(Math.random()*56-28, 0, Math.random()*56-28); }
   while (bot.position.distanceTo(me) < 8);
 }
+function goToMirror(){
+  rig.rotation.set(0, Math.PI, 0);
+  rig.position.set(0, camera.userData.seated ? 1.6 : 0, 0);
+  const off = headPos();                          // where you stand inside your room
+  rig.position.x = 1.4 - off.x; rig.position.z = 9.6 - off.z;
+  velocity.set(0,0,0); history = [];
+  hands.forEach(h => { h.anchor = null; h.prev = null; });
+}
 function restart(){
   score = 0; time = 60; shown = '';
-  rig.position.set(0, camera.userData.seated ? 1.6 : 0, 6); velocity.set(0,0,0); history = [];
+  goToMirror();
   hands.forEach(h => { h.anchor = null; h.prev = null; });
   placeBot();
 }
@@ -415,9 +428,9 @@ function restart(){
 function updateBot(dt){
   const me = headPos();
   const away = bot.position.clone().sub(me); away.y = 0;
-  if (away.length() < 6) botDir.lerp(away.normalize(), dt*3).normalize();
+  if (away.length() < 6 && !admin.invisible) botDir.lerp(away.normalize(), dt*3).normalize();
   const before = bot.position.clone().add(new V(0,0.5,0));
-  const next = before.clone().addScaledVector(botDir, 1.8*dt);
+  const next = before.clone().addScaledVector(botDir, (admin.freeze ? 0 : 1.8)*dt);
   const n = collide(next, 0.4, before);
   if (n) botDir.set(-botDir.z, 0, botDir.x).addScaledVector(n, 0.7).setY(0).normalize();
   bot.position.set(next.x, 0, next.z);
@@ -454,9 +467,9 @@ mirror.position.set(1.4,1.25,11.57); mirror.rotation.y = Math.PI; scene.add(mirr
 const drawReflection = mirror.onBeforeRender;
 mirror.onBeforeRender = function(...args){
   const inVR = renderer.xr.isPresenting;
-  myHead.visible = inVR; handMat.depthTest = true;
+  myHead.visible = tag.visible = inVR && !admin.invisible; handMat.depthTest = true;
   drawReflection.apply(this, args);
-  myHead.visible = false; handMat.depthTest = false;
+  myHead.visible = tag.visible = false; handMat.depthTest = false;
 };
 
 function sign(text, x, y, w, h){
@@ -492,7 +505,7 @@ function wear(){
   mine.color.set(c.color); handMat.color.set(c.color).multiplyScalar(0.55);
   for (const k in hats) hats[k].visible = save.hat === k;
   for (const i of items) i.label.write(`${i.name}: ${save.owned.includes(i.id) ? 'owned' : i.cost}`);
-  title.write(`SHOP  Bananas: ${save.bananas}`);
+  title.write('SHOP  Bananas: ∞');
 }
 items.forEach((it,n) => {
   const x = -0.8 - (n%3)*0.65, y = n < 3 ? 1.65 : 0.95;
@@ -504,8 +517,7 @@ wear();
 
 function touch(it){
   if (!save.owned.includes(it.id)) {
-    if (save.bananas < it.cost) return title.write('Not enough bananas!');
-    save.bananas -= it.cost; save.owned.push(it.id);
+    save.owned.push(it.id);
   }
   if (it.hat) save.hat = save.hat === it.id ? '' : it.id;   // touch again to take it off
   else save.color = it.id;
@@ -522,8 +534,75 @@ function updateShop(){
   });
 }
 
+// ---------- owner tag and admin menu ----------
+function label(text, w, h, bg, fg, glow){
+  const c = document.createElement('canvas'); c.width = 512; c.height = Math.round(512*h/w);
+  const g = c.getContext('2d');
+  if (bg) { g.fillStyle = bg; g.fillRect(0,0,c.width,c.height); }
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `bold ${Math.round(c.height*0.6)}px system-ui`;
+  if (glow) { g.shadowColor = glow; g.shadowBlur = 35; for (let i=0;i<3;i++) g.fillText(text, c.width/2, c.height/2); }
+  g.fillText(text, c.width/2, c.height/2);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:label('OWNER', 0.5, 0.16, null, '#ff2222', '#ff0000')}));
+tag.scale.set(0.5,0.16,1); tag.visible = false; scene.add(tag);
+
+const admin = {fly:false, speed:false, invisible:false, moon:false, freeze:false, endless:false, rainbow:false};
+const menu = new THREE.Group(); menu.visible = false; rig.add(menu);
+const entries = [['fly','Fly'],['speed','Speed boost'],['invisible','Invisible'],['moon','Moon gravity'],
+  ['freeze','Freeze gorilla'],['endless','No timer'],['rainbow','Rainbow fur'],['mirror','Go to mirror']];
+const menuButtons = entries.map(([id,name],n) => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.22,0.07), new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  m.position.set(n%2 ? 0.12 : -0.12, 0.12 - Math.floor(n/2)*0.085, 0); menu.add(m);
+  const off = label(name, 0.22, 0.07, '#3a1010', '#ffffff'), on = label(name, 0.22, 0.07, '#1f9d3a', '#ffffff');
+  m.material.map = off;
+  return {id, m, off, on};
+});
+
+function toggleMenu(){
+  menu.visible = !menu.visible;
+  if (!menu.visible) return;
+  const look = camera.getWorldDirection(new V()).setY(0).normalize();
+  const spot = headPos().addScaledVector(look, 0.5); spot.y -= 0.2;
+  rig.worldToLocal(spot); menu.position.copy(spot);
+  menu.quaternion.setFromAxisAngle(UP, Math.atan2(-look.x, -look.z)).premultiply(rig.quaternion.clone().invert());
+}
+function choose(b){
+  if (b.id === 'mirror') return goToMirror();
+  admin[b.id] = !admin[b.id];
+  b.m.material.map = admin[b.id] ? b.on : b.off;
+  if (b.id === 'rainbow' && !admin.rainbow) wear();
+}
+const poking = [null, null];
+function updateAdmin(t, dt){
+  menu.updateMatrixWorld(true);
+  hands.forEach((h,i) => {
+    const b = menu.visible && h.grip.visible
+      ? menuButtons.find(o => h.mesh.position.distanceTo(o.m.getWorldPosition(new V())) < 0.065) : null;
+    if (b && poking[i] !== b) choose(b);
+    poking[i] = b;
+  });
+  if (admin.endless) time = 60;
+  if (admin.rainbow) { mine.color.setHSL((t/3000)%1, 0.8, 0.6); handMat.color.copy(mine.color).multiplyScalar(0.55); }
+  if (admin.speed) {                              // left stick runs
+    for (const src of renderer.xr.getSession().inputSources) {
+      if (src.handedness !== 'left' || !src.gamepad) continue;
+      const x = src.gamepad.axes[2] || 0, y = src.gamepad.axes[3] || 0;
+      if (Math.hypot(x,y) < 0.2) continue;
+      const look = camera.getWorldDirection(new V()).setY(0).normalize();
+      const right = new V().crossVectors(look, UP);
+      moveBody(look.multiplyScalar(-y).addScaledVector(right, x).multiplyScalar(6*dt));
+    }
+  }
+  tag.position.copy(headPos()); tag.position.y += 0.4;
+  handMat.opacity = admin.invisible ? 0.2 : 1;
+  if (admin.invisible) { torso.visible = false; arms.forEach(a => a.upper.visible = a.lower.visible = false); }
+}
+
 // ---------- controls and loop ----------
-let turned = false, aDown = false;
+let turned = false, aDown = false, bDown = false;
 function buttons(){
   for (const src of renderer.xr.getSession().inputSources) {
     const pad = src.gamepad;
@@ -539,8 +618,11 @@ function buttons(){
     }
     if (Math.abs(x) < 0.3) turned = false;
     const a = !!pad.buttons[4]?.pressed;
-    if (a && !aDown) restart();
+    if (a && !aDown) toggleMenu();
     aDown = a;
+    const b = !!pad.buttons[5]?.pressed;
+    if (b && !bDown) restart();
+    bDown = b;
   }
 }
 
@@ -555,6 +637,7 @@ renderer.setAnimationLoop(t => {
     locomotion(dt);
     drawPlayer();
     updateShop();
+    updateAdmin(t, dt);
     if (time > 0) { time -= dt; updateBot(dt); }
     if (rig.position.y < -10) restart();
     drawBoard();
