@@ -17,7 +17,7 @@
 <body>
 <div id="help">
   <h1>Banana tag</h1>
-  Push off the ground and walls with your hands to move. Touch the white gorilla to tag it. Right stick turns, A opens the admin menu, B restarts. 
+  Push off the ground and walls with your hands to move. Touch the white gorilla to tag it. Right stick turns, A takes out your mod book, B restarts. 
   <p><button id="vr" style="font-size:22px;padding:12px 24px">Enter VR</button></p>
   <p id="msg">Loading. If this stays, the game code did not load.</p>
 </div>
@@ -107,8 +107,8 @@ for (const s of [-1,1]) {
   block(0,4,s*31.5, 62,10,1, stone);
 }
 
-const trees = [[-6,-4,4],[6,-5,3],[-7,7,2.5],[8,6,5],[0,-9,3.5],[-18,-15,5],[17,-18,4],
-  [20,12,3],[-21,14,4.5],[0,20,3],[-14,0,3],[22,-3,5],[12,23,4],[-9,-23,3],[9,-25,5],[-24,-3,3.5]];
+const trees = [[-6,-4,4],[6,-5,3],[-7,7,2.5],[8,6,10],[0,-9,3.5],[-18,-15,11],[17,-18,4],
+  [20,12,3],[-21,14,9],[0,20,3],[-14,0,3],[22,-3,12],[12,23,4],[-9,-23,3],[9,-25,10],[-24,-3,3.5]];
 
 // one instanced mesh holds every leaf, which keeps the headset frame rate up
 const lc = document.createElement('canvas'); lc.width = lc.height = 64;
@@ -116,25 +116,41 @@ const lg = lc.getContext('2d');
 lg.fillStyle = '#fff'; lg.beginPath(); lg.moveTo(2,32);
 lg.quadraticCurveTo(30,2,62,32); lg.quadraticCurveTo(30,62,2,32); lg.fill();
 lg.strokeStyle = '#aaa'; lg.lineWidth = 2; lg.beginPath(); lg.moveTo(2,32); lg.lineTo(60,32); lg.stroke();
-const PER = 450;
+const PER = 600, TIP = 130;
+// one branch every 1.7 m up each trunk, turning a quarter each time
+const branches = trees.map(([x,z,h],t) => {
+  const list = [];
+  for (let y=1.8, k=t; y < h-0.5; y+=1.7, k++) {
+    const [dx,dz] = [[1,0],[0,1],[-1,0],[0,-1]][k%4];
+    list.push({dx, dz, y});
+  }
+  return list;
+});
 const leaves = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.4,0.3),
   new THREE.MeshLambertMaterial({map:new THREE.CanvasTexture(lc), alphaTest:0.5, side:THREE.DoubleSide}),
-  trees.length*PER);
+  trees.length*PER + branches.flat().length*TIP);
 const dummy = new THREE.Object3D(), tint = new THREE.Color();
 let n = 0;
-for (const [x,z,h] of trees) {
-  block(x,h/2,z, 1,h,1, bark);
-  block(x,h+0.2,z, 3,0.4,3, wood);
-  block(x,h+1.6,z, 0.4,2.4,0.4, bark);
-  for (let i=0;i<PER;i++){
+function leafBall(x,y,z,rx,ry,count){
+  for (let i=0;i<count;i++){
     const p = new V().randomDirection().multiplyScalar(Math.cbrt(rnd(0.2,1)));
-    dummy.position.set(x+p.x*2.6, h+3.2+p.y*1.6, z+p.z*2.6);
+    dummy.position.set(x+p.x*rx, y+p.y*ry, z+p.z*rx);
     dummy.rotation.set(rnd(0,6.3), rnd(0,6.3), rnd(0,6.3));
     dummy.scale.setScalar(rnd(0.7,1.4)); dummy.updateMatrix();
     leaves.setMatrixAt(n, dummy.matrix);
     leaves.setColorAt(n++, tint.setHSL(rnd(0.22,0.33), 0.6, rnd(0.2,0.42)));
   }
 }
+trees.forEach(([x,z,h],t) => {
+  block(x,h/2,z, 1,h,1, bark);
+  block(x,h+0.2,z, 3,0.4,3, wood);
+  block(x,h+1.6,z, 0.4,2.4,0.4, bark);
+  leafBall(x, h+3.2, z, 2.6, 1.6, PER);
+  for (const {dx,dz,y} of branches[t]) {          // you can grab and stand on these
+    block(x+dx*1.4, y, z+dz*1.4, dx ? 1.8 : 0.3, 0.3, dz ? 1.8 : 0.3, bark);
+    leafBall(x+dx*2.4, y+0.25, z+dz*2.4, 0.8, 0.55, TIP);
+  }
+});
 scene.add(leaves);
 block(0,0.4,0, 3,0.8,3, stone);
 block(-10,0.75,0, 3,1.5,6, stone);
@@ -546,44 +562,52 @@ function label(text, w, h, bg, fg, glow){
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:label('OWNER', 0.5, 0.16, null, '#ff2222', '#ff0000')}));
+const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:label('OWNER', 0.5, 0.16, null, '#ff2222')}));
 tag.scale.set(0.5,0.16,1); tag.visible = false; scene.add(tag);
 
 const admin = {fly:false, speed:false, invisible:false, moon:false, freeze:false, endless:false, rainbow:false};
-const menu = new THREE.Group(); menu.visible = false; rig.add(menu);
+const menu = new THREE.Group(); menu.visible = false; scene.add(menu);
+const flat = (w,h,map,x,y,z) => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map}));
+  m.position.set(x,y,z); menu.add(m); return m;
+};
+const cover = new THREE.Mesh(new THREE.BoxGeometry(0.48,0.34,0.025), new THREE.MeshLambertMaterial({color:0x5a1f1f}));
+cover.position.z = -0.016; menu.add(cover);
+for (const x of [-0.115,0.115]) flat(0.22,0.31, null, x,0,-0.002).material.color.set(0xf1e3bd);   // two pages
+flat(0.19,0.045, label('MOD BOOK', 0.19,0.045, '#f1e3bd', '#5a1f1f'), -0.115,0.12,0);
+flat(0.19,0.045, label('OWNER ONLY', 0.19,0.045, '#f1e3bd', '#5a1f1f'), 0.115,0.12,0);
 const entries = [['fly','Fly'],['speed','Speed boost'],['invisible','Invisible'],['moon','Moon gravity'],
   ['freeze','Freeze gorilla'],['endless','No timer'],['rainbow','Rainbow fur'],['mirror','Go to mirror']];
 const menuButtons = entries.map(([id,name],n) => {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.22,0.07), new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
-  m.position.set(n%2 ? 0.12 : -0.12, 0.12 - Math.floor(n/2)*0.085, 0); menu.add(m);
-  const off = label(name, 0.22, 0.07, '#3a1010', '#ffffff'), on = label(name, 0.22, 0.07, '#1f9d3a', '#ffffff');
-  m.material.map = off;
+  const off = label(name, 0.19,0.05, '#7a5230', '#ffffff'), on = label(name, 0.19,0.05, '#1f8a34', '#ffffff');
+  const m = flat(0.19,0.05, off, n<4 ? -0.115 : 0.115, 0.06 - (n%4)*0.06, 0.002);
   return {id, m, off, on};
 });
 
-function toggleMenu(){
-  menu.visible = !menu.visible;
-  if (!menu.visible) return;
-  const look = camera.getWorldDirection(new V()).setY(0).normalize();
-  const spot = headPos().addScaledVector(look, 0.5); spot.y -= 0.2;
-  rig.worldToLocal(spot); menu.position.copy(spot);
-  menu.quaternion.setFromAxisAngle(UP, Math.atan2(-look.x, -look.z)).premultiply(rig.quaternion.clone().invert());
+// the book sits in your left hand and tilts toward your face
+function holdBook(){
+  const i = arms.findIndex(a => a.source?.handedness === 'left');
+  if (i < 0 || !hands[i].grip.visible) return false;
+  menu.position.copy(hands[i].mesh.position); menu.position.y += 0.17;
+  menu.lookAt(headPos());
+  return true;
 }
+function toggleMenu(){ menu.visible = !menu.visible; }
 function choose(b){
   if (b.id === 'mirror') return goToMirror();
   admin[b.id] = !admin[b.id];
   b.m.material.map = admin[b.id] ? b.on : b.off;
   if (b.id === 'rainbow' && !admin.rainbow) wear();
 }
-const poking = [null, null];
+let poked = null;
 function updateAdmin(t, dt){
+  if (menu.visible && !holdBook()) menu.visible = false;
   menu.updateMatrixWorld(true);
-  hands.forEach((h,i) => {
-    const b = menu.visible && h.grip.visible
-      ? menuButtons.find(o => h.mesh.position.distanceTo(o.m.getWorldPosition(new V())) < 0.065) : null;
-    if (b && poking[i] !== b) choose(b);
-    poking[i] = b;
-  });
+  const i = arms.findIndex(a => a.source?.handedness === 'right');   // tap with your right hand
+  const b = menu.visible && i >= 0 && hands[i].grip.visible
+    ? menuButtons.find(o => hands[i].mesh.position.distanceTo(o.m.getWorldPosition(new V())) < 0.05) : null;
+  if (b && poked !== b) choose(b);
+  poked = b;
   if (admin.endless) time = 60;
   if (admin.rainbow) { mine.color.setHSL((t/3000)%1, 0.8, 0.6); handMat.color.copy(mine.color).multiplyScalar(0.55); }
   if (admin.speed) {                              // left stick runs
