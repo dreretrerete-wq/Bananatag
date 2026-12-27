@@ -23,6 +23,7 @@
 </div>
 <script type="module">
 import * as THREE from 'three';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 
 const V = THREE.Vector3;
 const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -425,8 +426,100 @@ function updateBot(dt){
 
   const body = bot.position.clone().add(new V(0,0.6,0));
   for (const h of hands) if (h.grip.visible && h.mesh.position.distanceTo(body) < 0.55) {
-    score++; best = Math.max(best,score); placeBot(); break;
+    score++; best = Math.max(best,score); save.bananas++; store(); wear(); placeBot(); break;
   }
+}
+
+// ---------- shop and mirror (behind the spawn point) ----------
+block(0,1.5,11.7, 6,3,0.2, wood);
+block(0,3.1,11, 6.4,0.2,1.8, wood);
+
+// your own head and hats only show up in the mirror, so they never block your view
+const myHead = part('head', [mine, faceMat], scene); myHead.scale.setScalar(0.5); myHead.visible = false;
+part('ears', earMat, myHead);
+shape.head.computeBoundingBox();
+const top = shape.head.boundingBox.max.y;
+function hat(color, parts){
+  const g = new THREE.Group(), m = new THREE.MeshLambertMaterial({color});
+  for (const [geo,y] of parts) { const mesh = new THREE.Mesh(geo,m); mesh.position.y = top + y; g.add(mesh); }
+  g.visible = false; myHead.add(g); return g;
+}
+const hats = {
+  tophat: hat(0x222222, [[new THREE.CylinderGeometry(0.34,0.34,0.04,20), 0], [new THREE.CylinderGeometry(0.2,0.2,0.36,20), 0.18]]),
+  party:  hat(0xff3388, [[new THREE.ConeGeometry(0.2,0.45,20), 0.2]])
+};
+
+const mirror = new Reflector(new THREE.PlaneGeometry(2.2,2.3), {textureWidth:1024, textureHeight:1024, color:0xbbbbbb});
+mirror.position.set(1.4,1.25,11.57); mirror.rotation.y = Math.PI; scene.add(mirror);
+const drawReflection = mirror.onBeforeRender;
+mirror.onBeforeRender = function(...args){
+  const inVR = renderer.xr.isPresenting;
+  myHead.visible = inVR; handMat.depthTest = true;
+  drawReflection.apply(this, args);
+  myHead.visible = false; handMat.depthTest = false;
+};
+
+function sign(text, x, y, w, h){
+  const c = document.createElement('canvas'); c.width = 512; c.height = Math.round(512*h/w);
+  const g = c.getContext('2d'); g.fillStyle = '#12351f'; g.fillRect(0,0,c.width,c.height);
+  g.fillStyle = '#fff6c2'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map:t}));
+  m.position.set(x,y,11.58); m.rotation.y = Math.PI; scene.add(m);
+  m.write = str => {
+    g.fillStyle = '#12351f'; g.fillRect(0,0,c.width,c.height); g.fillStyle = '#fff6c2';
+    g.font = `bold ${Math.min(c.height*0.6, 900/str.length)}px system-ui`;
+    g.fillText(str, c.width/2, c.height/2); t.needsUpdate = true;
+  };
+  m.write(text); return m;
+}
+
+const items = [
+  {id:'white',  name:'White',   cost:0, color:0xffffff},
+  {id:'red',    name:'Red',     cost:3, color:0xff5544},
+  {id:'blue',   name:'Blue',    cost:3, color:0x5588ff},
+  {id:'gold',   name:'Gold',    cost:10, color:0xffcc22},
+  {id:'tophat', name:'Top hat', cost:5, color:0x222222, hat:true},
+  {id:'party',  name:'Party',   cost:5, color:0xff3388, hat:true}
+];
+let save = {bananas:0, owned:['white'], color:'white', hat:''};
+try { Object.assign(save, JSON.parse(localStorage.getItem('bananatag'))); } catch (e) {}
+const store = () => { try { localStorage.setItem('bananatag', JSON.stringify(save)); } catch (e) {} };
+const title = sign('SHOP', -1.4, 2.4, 2.4, 0.45);
+
+function wear(){
+  const c = items.find(i => i.id === save.color) || items[0];
+  mine.color.set(c.color); handMat.color.set(c.color).multiplyScalar(0.55);
+  for (const k in hats) hats[k].visible = save.hat === k;
+  for (const i of items) i.label.write(`${i.name}: ${save.owned.includes(i.id) ? 'owned' : i.cost}`);
+  title.write(`SHOP  Bananas: ${save.bananas}`);
+}
+items.forEach((it,n) => {
+  const x = -0.8 - (n%3)*0.65, y = n < 3 ? 1.65 : 0.95;
+  it.button = new THREE.Mesh(new THREE.BoxGeometry(0.24,0.24,0.14), new THREE.MeshLambertMaterial({color:it.color}));
+  it.button.position.set(x,y,11.5); scene.add(it.button);
+  it.label = sign(it.name, x, y-0.23, 0.6, 0.15);
+});
+wear();
+
+function touch(it){
+  if (!save.owned.includes(it.id)) {
+    if (save.bananas < it.cost) return title.write('Not enough bananas!');
+    save.bananas -= it.cost; save.owned.push(it.id);
+  }
+  if (it.hat) save.hat = save.hat === it.id ? '' : it.id;   // touch again to take it off
+  else save.color = it.id;
+  store(); wear();
+}
+const pressing = [null, null];
+function updateShop(){
+  myHead.quaternion.copy(camera.getWorldQuaternion(new THREE.Quaternion()));
+  myHead.position.copy(headPos()).add(new V(0,-0.075,0.138).applyQuaternion(myHead.quaternion));
+  hands.forEach((h,i) => {
+    const it = h.grip.visible ? items.find(o => h.mesh.position.distanceTo(o.button.position) < 0.2) : null;
+    if (it && pressing[i] !== it) touch(it);
+    pressing[i] = it;
+  });
 }
 
 // ---------- controls and loop ----------
@@ -461,6 +554,7 @@ renderer.setAnimationLoop(t => {
     buttons();
     locomotion(dt);
     drawPlayer();
+    updateShop();
     if (time > 0) { time -= dt; updateBot(dt); }
     if (rig.position.y < -10) restart();
     drawBoard();
@@ -470,6 +564,7 @@ renderer.setAnimationLoop(t => {
     torso.visible = false; arms.forEach(a => a.upper.visible = a.lower.visible = a.hand.visible = false);
   }
   animateBot(dt);
+  mirror.visible = headPos().distanceTo(mirror.position) < 14;   // saves frame rate when far away
   renderer.render(scene, camera);
 });
 addEventListener('resize', () => {
