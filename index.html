@@ -459,7 +459,7 @@ function teleport(x,z){
   velocity.set(0,0,0); history = [];
   hands.forEach(h => { h.anchor = null; h.prev = null; });
 }
-function goLobby(){ inLobby = true; teleport(208.9, 52.3); }
+function goLobby(){ inLobby = true; teleport(210.2, 62.9); }
 function goArena(){
   inLobby = false; teleport(8.9, 1);
   score = 0; time = 60; shown = '';
@@ -488,8 +488,8 @@ function updateBot(dt){
 }
 
 // ---------- shop and mirror (behind the spawn point) ----------
-block(207.5,1.5,54.4, 6,3,0.2, wood);
-block(207.5,3.1,53.7, 6.4,0.2,1.8, wood);
+block(187.1,1.5,45.6, 6,3,0.2, wood);
+block(187.1,3.1,44.9, 6.4,0.2,1.8, wood);
 
 // your own head and hats only show up in the mirror, so they never block your view
 const myHead = part('head', [mine, faceMat], scene); myHead.scale.setScalar(0.5); myHead.visible = false;
@@ -507,7 +507,7 @@ const hats = {
 };
 
 const mirror = new Reflector(new THREE.PlaneGeometry(2.2,2.3), {textureWidth:1024, textureHeight:1024, color:0xbbbbbb});
-mirror.position.set(208.9,1.25,54.27); mirror.rotation.y = Math.PI; scene.add(mirror);
+mirror.position.set(188.5,1.25,45.47); mirror.rotation.y = Math.PI; scene.add(mirror);
 const drawReflection = mirror.onBeforeRender;
 mirror.onBeforeRender = function(...args){
   const inVR = renderer.xr.isPresenting;
@@ -522,7 +522,7 @@ function sign(text, x, y, w, h){
   g.fillStyle = '#fff6c2'; g.textAlign = 'center'; g.textBaseline = 'middle';
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map:t}));
-  m.position.set(x,y,54.28); m.rotation.y = Math.PI; scene.add(m);
+  m.position.set(x,y,45.48); m.rotation.y = Math.PI; scene.add(m);
   m.write = str => {
     g.fillStyle = '#12351f'; g.fillRect(0,0,c.width,c.height); g.fillStyle = '#fff6c2';
     g.font = `bold ${Math.min(c.height*0.6, 900/str.length)}px system-ui`;
@@ -542,7 +542,7 @@ const items = [
 let save = {bananas:0, owned:['white'], color:'white', hat:''};
 try { Object.assign(save, JSON.parse(localStorage.getItem('bananatag'))); } catch (e) {}
 const store = () => { try { localStorage.setItem('bananatag', JSON.stringify(save)); } catch (e) {} };
-const title = sign('SHOP', 206.1, 2.4, 2.4, 0.45);
+const title = sign('SHOP', 185.7, 2.4, 2.4, 0.45);
 
 function wear(){
   const c = items.find(i => i.id === save.color) || items[0];
@@ -552,9 +552,9 @@ function wear(){
   title.write('SHOP  Bananas: ∞');
 }
 items.forEach((it,n) => {
-  const x = 206.7 - (n%3)*0.65, y = n < 3 ? 1.65 : 0.95;
+  const x = 186.3 - (n%3)*0.65, y = n < 3 ? 1.65 : 0.95;
   it.button = new THREE.Mesh(new THREE.BoxGeometry(0.24,0.24,0.14), new THREE.MeshLambertMaterial({color:it.color}));
-  it.button.position.set(x,y,54.2); scene.add(it.button);
+  it.button.position.set(x,y,45.4); scene.add(it.button);
   it.label = sign(it.name, x, y-0.23, 0.6, 0.15);
 });
 wear();
@@ -737,7 +737,7 @@ renderer.setAnimationLoop(t => {
     drawBoard();
     board.visible = !inLobby;
   } else {
-    rig.position.set(208.9,0,50.8); rig.rotation.set(0,Math.PI,0); camera.lookAt(0,1,-4);
+    rig.position.set(210.2,0,62.2); rig.rotation.set(0,Math.PI,0); camera.lookAt(0,1,-4);
     
     torso.visible = false; arms.forEach(a => a.upper.visible = a.lower.visible = a.hand.visible = false);
   }
