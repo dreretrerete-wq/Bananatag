@@ -148,7 +148,7 @@ async function loadMap(MAP, MAPBIN, origin, group){
 }
 await loadMap(MAP, MAPBIN, new V(), arenaMap);
 await loadMap(LOBBY, LOBBYBIN, new V(200,0,0), lobbyMap);
-let inLobby = true;
+let inLobby = true, inRound = false;            // inRound: only true while you're playing
 
 const tri = new THREE.Triangle(), closest = new V(), ray = new THREE.Ray(), hit = new V();
 const setTri = n => { tri.a.fromArray(tris,n); tri.b.fromArray(tris,n+3); tri.c.fromArray(tris,n+6); };
@@ -398,6 +398,7 @@ function animateBot(b, dt){
   b.skull.rotation.y += (yaw - b.skull.rotation.y) * Math.min(dt*6, 1);
   b.skull.rotation.z = -roll*0.5;
   for (const a of b.limbs) {
+    if (a.gone) continue;
     const p = phase + (a.s > 0 ? Math.PI : 0);
     const lift = Math.max(0, Math.sin(p)) * 0.28 * run * panic;
     const shoulder = new V(a.s*0.2, 0.66 + bob, -lean*0.3);
@@ -416,7 +417,7 @@ const restPos = unpack(MONSTER.p, Float32Array);
 const monsterPos = new THREE.BufferAttribute(restPos.slice(), 3);
 const monsterTex = load(MONSTER.tex);
 const monsterMat = new THREE.MeshBasicMaterial({map:monsterTex, side:THREE.DoubleSide});
-const monster = new THREE.Group(); monster.visible = false; monster.scale.setScalar(0.95); scene.add(monster);
+const monster = new THREE.Group(); monster.visible = false; monster.scale.setScalar(1.35); scene.add(monster);
 const [monsterBody, monsterHead] = [MONSTER.body, MONSTER.head].map(str => {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', monsterPos);
@@ -433,7 +434,7 @@ const rigArms = {                                 // shoulder and hand of each a
 function poseMonster(){
   const head = headPos(), look = camera.getWorldDirection(new V()).setY(0).normalize();
   monster.rotation.y = Math.atan2(look.x, look.z);
-  monster.position.copy(head).sub(new V(0,0.83,0.6).multiplyScalar(0.95).applyAxisAngle(UP, monster.rotation.y));
+  monster.position.copy(head).sub(new V(0,0.83,0.6).multiplyScalar(1.35).applyAxisAngle(UP, monster.rotation.y));
   monster.updateMatrixWorld(true);
   const out = monsterPos.array, v = new V(), d = new V();
   out.set(restPos);
@@ -441,7 +442,7 @@ function poseMonster(){
     const r = rigArms[a.source?.handedness];
     if (!r || !hands[i].grip.visible) return;
     const rest = r.hand.clone().sub(r.shoulder), aim = monster.worldToLocal(hands[i].mesh.position.clone()).sub(r.shoulder);
-    const k = THREE.MathUtils.clamp(aim.length()/rest.length(), 0.5, 1.8);
+    const k = THREE.MathUtils.clamp(aim.length()/rest.length(), 0.35, 1.8);
     const axis = rest.clone().normalize(), turn = new THREE.Quaternion().setFromUnitVectors(axis, aim.normalize());
     for (let n=0;n<out.length;n+=3) {
       const x = restPos[n]*r.s;
@@ -509,20 +510,200 @@ function teleport(x,z){
   velocity.set(0,0,0); history = [];
   hands.forEach(h => { h.anchor = null; h.prev = null; });
 }
-function goLobby(){ inLobby = true; closePicker(); teleport(210.2, 62.9); }
+function goLobby(){ inLobby = true; inRound = false; reassemble(); closePicker(); teleport(210.2, 62.9); }
+function goSelect(){                              // PLAY brings you here to choose a map
+  inLobby = false; inRound = false; current = 'mode';
+  bots.forEach(b => b.alive = false); reassemble();
+  banner.visible = false; teleport(...MAPS.mode.spawn); openPicker();
+}
 function goMap(id){
-  inLobby = false; current = id; elapsed = 0; nextCall = 30; won = false; teleport(...MAPS[id].spawn);
+  inLobby = false; inRound = true; current = id; elapsed = 0; nextCall = 30; won = false; teleport(...MAPS[id].spawn);
   score = 0; time = 90;
-  bots.forEach(placeBot);
+  reassemble(); bots.forEach(placeBot);
   announce(`Catch all ${bots.length} players!`);
 }
-function restart(){ inLobby ? goLobby() : goMap(current); }
+function restart(){ inLobby ? goLobby() : inRound ? goMap(current) : goSelect(); }
 
 let won = false;
-function updateBot(dt){
-  const me = headPos();
+function caught(b){
+  b.alive = false; score++; best = Math.max(best,score);
+  holds.forEach((h,i) => { if (h && h.b === b) holds[i] = null; });
+  const left = bots.filter(o => o.alive).length;
+  if (left) announce(`Got one! ${left} left`);
+  else { won = true; time = 0; save.bananas += 10; store(); wear(); announce('You win! +10 bananas'); }
+}
+
+// ---------- cartoon blood and stringy cheese pull ----------
+const bloodMat = new THREE.MeshBasicMaterial({color:0xc4101c});
+const dropGeo = new THREE.SphereGeometry(1,6,4);
+const strandGeo = new THREE.CylinderGeometry(1,1,1,5);
+const drops = [], stumps = [];
+function makeDrop(at, v, size, floor){
+  if (drops.length > 150) scene.remove(drops.shift().m);
+  const m = new THREE.Mesh(dropGeo, bloodMat); m.position.copy(at); m.scale.setScalar(size); scene.add(m);
+  drops.push({m, v, floor, size, life:rnd(3,5), stuck:false});
+}
+function burst(at, count, floor){
+  for (let i=0;i<count;i++) makeDrop(at, new V(rnd(-1.4,1.4), rnd(0.2,2.4), rnd(-1.4,1.4)), rnd(0.012,0.035), floor);
+}
+const floorUnder = b => floorAt(b.g.position.x, b.g.position.y+0.5, b.g.position.z) ?? b.g.position.y;
+function updateGore(dt){
+  for (let i=drops.length-1;i>=0;i--) {
+    const d = drops[i];
+    if (!d.stuck) {
+      d.v.y -= 6*dt; d.m.position.addScaledVector(d.v, dt);
+      if (d.m.position.y <= d.floor+0.008) {      // splat flat on the ground
+        d.stuck = true; d.m.position.y = d.floor+0.008; d.m.scale.set(d.size*2.5, d.size*0.2, d.size*2.5);
+      }
+    }
+    if ((d.life -= dt) <= 0) { scene.remove(d.m); drops.splice(i,1); }
+  }
+}
+function clearGore(){
+  drops.splice(0).forEach(d => scene.remove(d.m));
+  stumps.splice(0).forEach(m => m.parent?.remove(m));
+}
+// four gooey strings per hand
+const strands = [0,1].map(() => [0,1,2,3].map(() => {
+  const pair = [0,1].map(() => { const m = new THREE.Mesh(strandGeo, bloodMat); m.visible = false; m.frustumCulled = false; scene.add(m); return m; });
+  return {pair, off:new V()};
+}));
+function segment(m, a, b, r){
+  const d = b.clone().sub(a), len = d.length();
+  m.position.copy(a).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(UP, d.normalize());
+  m.scale.set(r, len, r); m.visible = true;
+}
+function stringy(i, from, to, tension){
+  strands[i].forEach((st,n) => {
+    const a = n*Math.PI/2;
+    st.off.set(Math.cos(a)*0.035, Math.sin(a)*0.035, Math.sin(a*2)*0.02);
+    const start = from.clone().add(st.off), end = to.clone().addScaledVector(st.off, 0.6);
+    const mid = start.clone().lerp(end, 0.5); mid.y -= 0.07*(1-tension) + n*0.008;   // droop, then pull tight
+    const r = 0.016*(1-0.75*tension);
+    segment(st.pair[0], start, mid, r); segment(st.pair[1], mid, end, r);
+  });
+}
+
+// ---------- grab, and pull arms or heads off ----------
+const holds = [null, null], gripping = [false, false];
+const loose = [];                                 // pieces that have come off
+function fling(obj, life, speed, restore){
+  loose.push({obj, life, restore, v:new V(rnd(-1,1), rnd(0.5,1.6), rnd(-1,1)).multiplyScalar(speed), spin:rnd(-8,8)});
+}
+function popPart(objects, at){                    // take parts off a player and send them flying
+  const piece = new THREE.Group(); piece.position.copy(at); scene.add(piece);
+  const homes = objects.map(o => [o, o.parent, o.position.clone(), o.quaternion.clone(), o.scale.clone()]);
+  objects.forEach(o => piece.attach(o));
+  fling(piece, 2.5, 0.6, () => homes.forEach(([o,parent,at,turn,size]) => {
+    parent.add(o); o.position.copy(at); o.quaternion.copy(turn); o.scale.copy(size);
+  }));
+  return piece;
+}
+function reassemble(){                            // put every player back together for a new round
+  clearGore();
+  loose.splice(0).forEach(l => { l.restore?.(); scene.remove(l.obj); });
+  bots.forEach(b => b.limbs.forEach(a => a.gone = false));
+  holds[0] = holds[1] = null;
+}
+const spot = o => o.getWorldPosition(new V());
+function findGrab(at){
+  let best = null, dist = 0.4;
   for (const b of bots) {
     if (!b.alive) continue;
+    b.g.updateMatrixWorld(true);
+    const spots = [{type:'head', at:spot(b.skull), reach:0}, {type:'body', at:spot(b.chest), reach:0.05}];
+    b.limbs.forEach(a => { if (!a.gone) spots.push({type:'arm', a, at:spot(a.hand), reach:0}, {type:'arm', a, at:spot(a.lower), reach:0}); });
+    for (const c of spots) { const d = c.at.distanceTo(at) - c.reach; if (d < dist) { dist = d; best = {b, type:c.type, a:c.a}; } }
+  }
+  return best;
+}
+function updateGrab(){
+  if (!save.monster) return;
+  hands.forEach((h,i) => {
+    const down = !!arms[i].source?.gamepad?.buttons[1]?.pressed && h.grip.visible;
+    if (down && !gripping[i]) {
+      const g = findGrab(h.mesh.position);
+      if (g) {
+        const other = holds[1-i];
+        g.apart = other && other.b === g.b ? h.mesh.position.distanceTo(hands[1-i].mesh.position) : null;
+        holds[i] = g;
+      }
+    }
+    if (!down && holds[i]) {
+      const b = holds[i].b; holds[i] = null;
+      if (holds[1-i]?.b === b) holds[1-i].apart = null;    // the other hand takes over
+      if (holds[1-i]?.b !== b && b.alive) b.g.position.y = floorAt(b.g.position.x, b.g.position.y, b.g.position.z) ?? b.g.position.y;
+    }
+    gripping[i] = down;
+  });
+  // holding with both hands and pulling apart pops the part your second hand grabbed
+  for (let i=0;i<2;i++) {
+    const h = holds[i];
+    if (!h || h.apart === null || !holds[1-i]) continue;
+    if (hands[0].mesh.position.distanceTo(hands[1].mesh.position) < h.apart + PULL) continue;
+    const b = h.b, at = hands[i].mesh.position.clone();
+    animateBot(b, 0); b.g.updateMatrixWorld(true);    // snap back to normal shape
+    if (h.type === 'arm' || h.type === 'head') {
+      const model = b.chest.parent, socket = h.type === 'arm' ? new V(h.a.s*0.2, 0.66, 0) : new V(0, 0.8, 0);
+      burst(model.localToWorld(socket.clone()), h.type === 'head' ? 60 : 35, floorUnder(b));
+      if (h.type === 'arm') {                        // red stump left on the shoulder
+        const stump = new THREE.Mesh(dropGeo, bloodMat); stump.scale.setScalar(0.07); stump.position.copy(socket);
+        model.add(stump); stumps.push(stump);
+      }
+    }
+    if (h.type === 'arm') { h.a.gone = true; const from = spot(h.a.hand); popPart([h.a.upper, h.a.lower, h.a.hand], at).position.add(at.clone().sub(from)); holds[i] = null; }
+    else if (h.type === 'head') { popPart([b.skull], spot(b.skull)).position.copy(at); caught(b); }
+  }
+  holds.forEach((h,i) => {                        // held players hang from your hand
+    if (h && h.apart === null) h.b.g.position.copy(hands[i].mesh.position).y -= h.type === 'head' ? 1 : 0.6;
+  });
+}
+const PULL = 0.55;                                // how far you have to pull
+// rubbery stretch while you pull (runs after the running animation)
+function stretchHeld(){
+  strands.forEach(set => set.forEach(st => st.pair.forEach(m => m.visible = false)));
+  holds.forEach((h,i) => {
+    if (!h || h.apart === null || !holds[1-i]) return;
+    const b = h.b, model = b.chest.parent;
+    const tension = THREE.MathUtils.clamp((hands[0].mesh.position.distanceTo(hands[1].mesh.position) - h.apart)/PULL, 0, 1);
+    if (tension < 0.05) return;
+    arms[i].source?.gamepad?.hapticActuators?.[0]?.pulse(tension*0.8, 30);   // feel the strain
+    b.g.updateMatrixWorld(true);
+    const to = model.worldToLocal(hands[i].mesh.position.clone());
+    if (h.type === 'arm') {
+      const shoulder = new V(h.a.s*0.2, 0.66, 0);
+      const root = shoulder.clone().lerp(to, 0.45*tension);      // the arm starts to tear away
+      const elbow = root.clone().lerp(to, 0.5);
+      limb(h.a.upper, root, elbow); limb(h.a.lower, elbow, to);
+      for (const m of [h.a.upper, h.a.lower]) m.scale.x = m.scale.z = 0.15*(1 - 0.3*tension);
+      h.a.hand.position.copy(to);
+      stringy(i, model.localToWorld(shoulder), model.localToWorld(root.clone()), tension);
+    } else if (h.type === 'head') {
+      const base = new V(0, 0.8, 0);
+      b.skull.position.lerp(to, tension);
+      stringy(i, model.localToWorld(base), model.localToWorld(b.skull.position.clone()), tension);
+    }
+    if (Math.random() < tension*0.25)                 // a few drips while it strains
+      makeDrop(model.localToWorld(h.type === 'arm' ? new V(h.a.s*0.2, 0.66, 0) : new V(0, 0.8, 0)), new V(rnd(-0.2,0.2), 0, rnd(-0.2,0.2)), 0.012, floorUnder(b));
+  });
+}
+function updateLoose(dt){
+  for (let i=loose.length-1;i>=0;i--) {
+    const l = loose[i];
+    l.v.y -= 5*dt; l.obj.position.addScaledVector(l.v, dt); l.obj.rotation.x += l.spin*dt; l.obj.rotation.z += l.spin*0.6*dt;
+    if ((l.life -= dt) <= 0) {
+      scene.remove(l.obj);                        // parts stay gone until reassemble()
+      if (!l.restore) loose.splice(i,1);
+    }
+  }
+}
+
+function updateBot(dt){
+  const me = headPos();
+  updateGrab();
+  for (const b of bots) {
+    if (!b.alive || holds.some(h => h && h.b === b)) continue;
     const pos = b.g.position, away = pos.clone().sub(me); away.y = 0;
     if (away.length() < 6 && !admin.invisible) b.dir.lerp(away.normalize(), dt*3).normalize();
     const before = pos.clone().add(new V(0,0.6,0));
@@ -535,13 +716,9 @@ function updateBot(dt){
     const turn = Math.atan2(b.dir.x, b.dir.z) - b.g.rotation.y;
     b.g.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(dt*10, 1);
 
+    // without the monster body you still catch by touching
     const body = pos.clone().add(new V(0,0.6,0));
-    if (hands.some(h => h.grip.visible && h.mesh.position.distanceTo(body) < 0.55)) {
-      b.alive = false; score++; best = Math.max(best,score);
-      const left = bots.filter(o => o.alive).length;
-      if (left) announce(`Got one! ${left} left`);
-      else { won = true; time = 0; save.bananas += 10; store(); wear(); announce('You win! +10 bananas'); }
-    }
+    if (!save.monster && hands.some(h => h.grip.visible && h.mesh.position.distanceTo(body) < 0.55)) caught(b);
   }
 }
 
@@ -569,7 +746,7 @@ mirror.position.set(188.5,1.25,45.47); mirror.rotation.y = Math.PI; scene.add(mi
 const drawReflection = mirror.onBeforeRender;
 mirror.onBeforeRender = function(...args){
   const inVR = renderer.xr.isPresenting;
-  tag.visible = inVR && !admin.invisible; myHead.visible = tag.visible && !save.monster; monsterHead.visible = tag.visible && save.monster; handMat.depthTest = true;
+  tag.visible = inVR && !admin.invisible; myHead.visible = tag.visible && !(inRound && save.monster); monsterHead.visible = tag.visible && inRound && save.monster; handMat.depthTest = true;
   drawReflection.apply(this, args);
   myHead.visible = tag.visible = monsterHead.visible = false; handMat.depthTest = false;
 };
@@ -713,7 +890,7 @@ function pointer(){
   if (down && !triggerDown && first) {
     const b = menuButtons.find(o => o.m === first.object);
     if (b) choose(b);
-    else if (playButtons.includes(first.object)) openPicker();
+    else if (playButtons.includes(first.object)) goSelect();
     else touch(items.find(o => o.button === first.object));
   }
   triggerDown = down;
@@ -728,7 +905,7 @@ function updateAdmin(t, dt){
     ? menuButtons.find(o => hands[i].mesh.position.distanceTo(o.m.getWorldPosition(new V())) < 0.05) : null;
   if (b && poked !== b) choose(b);
   poked = b;
-  if (inLobby && hands.some(h => h.grip.visible && playButtons.some(m => h.mesh.position.distanceTo(m.position) < 0.25))) openPicker();
+  if (inLobby && hands.some(h => h.grip.visible && playButtons.some(m => h.mesh.position.distanceTo(m.position) < 0.25))) goSelect();
   updatePicker(dt);
   if (admin.endless && !won) time = 90;
   if (admin.rainbow) { mine.color.setHSL((t/3000)%1, 0.8, 0.6); handMat.color.copy(mine.color).multiplyScalar(0.55); }
@@ -780,19 +957,17 @@ function closePicker(){ picker.visible = false; pending = null; showCount('Tap a
 const choices = [
   {m:card('1. Mode Map', 0.05, '#7a5230'), pick:() => select('mode')},
   {m:card('2. Backrooms', -0.08, '#7a5230'), pick:() => select('backrooms')},
-  {m:card('Close', -0.21, '#7a2222'), pick:closePicker}
+  {m:card('Back to lobby', -0.21, '#7a2222'), pick:() => goLobby()}
 ];
 const touching = () => choices.find(c => hands.some(h => h.grip.visible &&
   h.mesh.position.distanceTo(c.m.getWorldPosition(new V())) < 0.07));
 let touched = null;
 function openPicker(){
-  if (picker.visible && picker.position.distanceTo(headPos()) < 2) return;
   closePicker();
-  const look = camera.getWorldDirection(new V()).setY(0).normalize();
-  picker.position.copy(headPos()).addScaledVector(look, 0.65);
-  picker.lookAt(headPos().x, picker.position.y, headPos().z);
+  picker.position.set(8.9, 1.0, 1.75);            // just in front of where you arrive
+  picker.lookAt(8.9, 1.0, 0);
   picker.visible = true; picker.updateMatrixWorld(true);
-  touched = touching();                           // don't pick something your hand is already in
+  touched = touching();
 }
 function updatePicker(dt){
   if (!picker.visible) return;
@@ -819,7 +994,7 @@ function announce(text){
 }
 function announcer(dt){
   if (banner.visible && (bannerTime -= dt) <= 0) banner.visible = false;
-  if (inLobby) { banner.visible = false; return; }
+  if (!inRound) { banner.visible = false; return; }
   elapsed += dt;
   if (elapsed < nextCall) return;
   const left = bots.filter(o => o.alive).length;
@@ -831,7 +1006,7 @@ function announcer(dt){
 }
 
 function showTagger(){
-  const on = save.monster && renderer.xr.isPresenting;
+  const on = inRound && save.monster && renderer.xr.isPresenting;
   monster.visible = on;
   if (!on) return;
   poseMonster();
@@ -875,7 +1050,7 @@ renderer.setAnimationLoop(t => {
     drawPlayer();
     updateShop();
     updateAdmin(t, dt);
-    if (!inLobby && time > 0) { time -= dt; updateBot(dt); }
+    if (inRound && time > 0) { time -= dt; updateBot(dt); }
     if (rig.position.y < -10) restart();
     drawBoard();
     announcer(dt);
@@ -885,8 +1060,11 @@ renderer.setAnimationLoop(t => {
     torso.visible = false; arms.forEach(a => a.upper.visible = a.lower.visible = a.hand.visible = false);
   }
   clock += dt;
-  for (const b of bots) { b.g.visible = !inLobby && b.alive; if (b.g.visible) animateBot(b, dt); }
+  for (const b of bots) { b.g.visible = inRound && b.alive; if (b.g.visible) animateBot(b, dt); }
   showTagger();
+  stretchHeld();
+  updateLoose(dt);
+  updateGore(dt);
   lobbyMap.visible = inLobby;
   for (const id in MAPS) MAPS[id].group.visible = !inLobby && current === id;
   mirror.visible = headPos().distanceTo(mirror.position) < 14;   // saves frame rate when far away
